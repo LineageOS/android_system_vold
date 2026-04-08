@@ -130,10 +130,13 @@ status_t VoldNativeService::start() {
 }
 
 status_t VoldNativeService::dump(int fd, const Vector<String16>& /* args */) {
-    const binder::Status dump_permission = CheckPermission(kDump);
-    if (!dump_permission.isOk()) {
-        dprintf(fd, "%s\n", dump_permission.toString8().c_str());
-        return PERMISSION_DENIED;
+    uid_t uid = IPCThreadState::self()->getCallingUid();
+    if (uid != AID_ROOT && uid != AID_SYSTEM && uid != AID_SHELL) {
+        const binder::Status dump_permission = CheckPermission(kDump);
+        if (!dump_permission.isOk()) {
+            dprintf(fd, "%s\n", dump_permission.toString8().c_str());
+            return PERMISSION_DENIED;
+        }
     }
 
     ACQUIRE_LOCK;
