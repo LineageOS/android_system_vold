@@ -394,6 +394,7 @@ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::
         EncryptionInProgress marker(*data_rec);
         if (!marker.Mark()) return false;
         if (should_format) {
+            android::vold::cp_cancelCheckpoint();
             status_t error;
 
             if (fs_type == "ext4") {

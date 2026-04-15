@@ -935,6 +935,14 @@ Status cp_resetCheckpoint() {
     return Status::ok();
 }
 
+void cp_cancelCheckpoint() {
+    std::lock_guard<std::mutex> lock(isCheckpointingLock);
+    isCheckpointing = false;
+    isBow = false;
+    needsCheckpointWasCalled = true;
+    notifyCheckpointListeners();
+}
+
 bool cp_registerCheckpointListener(android::sp<IVoldCheckpointListener> listener) {
     std::lock_guard<std::mutex> checkpointGuard(isCheckpointingLock);
     if (needsCheckpointWasCalled && !isCheckpointing) {
