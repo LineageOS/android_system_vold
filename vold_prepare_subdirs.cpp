@@ -242,6 +242,10 @@ static bool prepare_subdirs(const std::string& volume_uuid, int user_id, int fla
             // TODO: Return false if this returns false once sure this should succeed.
             prepare_dir(sehandle, 0700, 0, 0, misc_ce_path + "/apexrollback");
             prepare_apex_subdirs(sehandle, misc_ce_path);
+            if (!prepare_dir(sehandle, 0700, AID_SYSTEM, AID_SYSTEM, misc_ce_path + "/auditlogs")) {
+                LOG(INFO) << "Failed to prepare " << misc_ce_path << "/auditlogs";
+                return false;
+            }
             // Give gmscore (who runs in cache group) access to the checkin directory. Also provide
             // the user id to set the correct selinux mls_level.
             if (!prepare_dir_for_user(sehandle, 0770, AID_SYSTEM, AID_CACHE,
