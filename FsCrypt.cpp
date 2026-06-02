@@ -54,6 +54,7 @@
 #include <android-base/stringprintf.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
+#include "MetadataCrypt.h"
 
 #include <android/os/casefoldingremover/ICasefoldingRemover.h>
 #include <binder/IServiceManager.h>
@@ -675,6 +676,11 @@ bool fscrypt_init_user0() {
     }
 
     fscrypt_init_user0_done = true;
+    // Set up the zRAM writeback DM device immediately after user 0's initial
+    // storage preparation is complete. This timing guarantees that the /data
+    // filesystem, Keystore2, and hardware inline encryption engines are fully
+    // available and ready to generate/prepare the storage keys securely.
+    android::vold::setup_zram_writeback_dm_device();
     return true;
 }
 
