@@ -33,6 +33,7 @@
 #include <android-base/logging.h>
 #include <android-base/parseint.h>
 #include <android-base/properties.h>
+#include <android-base/thread_annotations.h>
 #include <android-base/unique_fd.h>
 #include <cutils/android_reboot.h>
 #include <fcntl.h>
@@ -154,32 +155,109 @@ Status cp_startCheckpoint(int retry) {
 
 namespace {
 
-volatile bool isCheckpointing = false;
-volatile bool isBow = true;
+using ::android::system::vold::IVoldCheckpointListener;
 
-volatile bool needsCheckpointWasCalled = false;
-
-// Protects isCheckpointing, needsCheckpointWasCalled and code that makes decisions based on status
-// of isCheckpointing
 std::mutex isCheckpointingLock;
 
-std::mutex listenersLock;
-std::vector<android::sp<android::system::vold::IVoldCheckpointListener>> listeners;
-}  // namespace
+bool isCheckpointing GUARDED_BY(isCheckpointingLock) = false;
+bool isBow GUARDED_BY(isCheckpointingLock) = true;
+bool needsCheckpointWasCalled GUARDED_BY(isCheckpointingLock) = false;
 
-void notifyCheckpointListeners() {
-    std::lock_guard<std::mutex> lock(listenersLock);
+std::mutex listenersLock ACQUIRED_AFTER(isCheckpointingLock);
+std::vector<android::sp<IVoldCheckpointListener>> listeners GUARDED_BY(listenersLock);
 
-    for (auto& listener : listeners) {
-        listener->onCheckpointingComplete();
-        listener = nullptr;
+class NotifyResults {
+  public:
+    enum class Result {
+        SUCCESS,
+        BINDER_DEAD,
+        CALL_FAILED,
+    };
+
+    size_t& operator[](Result result) {
+        switch (result) {
+            case Result::SUCCESS:
+                return success_;
+            case Result::BINDER_DEAD:
+                return binder_dead_;
+            case Result::CALL_FAILED:
+                return call_failed_;
+        }
     }
 
-    // Reclaim vector memory; we likely won't need it again.
-    listeners = std::vector<android::sp<android::system::vold::IVoldCheckpointListener>>();
+  private:
+    size_t success_ = 0;
+    size_t binder_dead_ = 0;
+    size_t call_failed_ = 0;
+};
+
+using NotifyResult = NotifyResults::Result;
+
+NotifyResult notifyCheckpointListener(android::sp<IVoldCheckpointListener>& listener) {
+    Status result = listener->onCheckpointingComplete();
+    if (!result.isOk()) {
+        if (result.transactionError() == DEAD_OBJECT) {
+            return NotifyResult::BINDER_DEAD;
+        }
+        LOG(DEBUG) << "onCheckpointingComplete call failed with: " << result;
+        return NotifyResult::CALL_FAILED;
+    }
+
+    return NotifyResult::SUCCESS;
 }
 
+void notifyCheckpointListeners() {
+    NotifyResults results;
+    {
+        std::lock_guard<std::mutex> lock(listenersLock);
+
+        for (auto& listener : listeners) {
+            NotifyResult result = notifyCheckpointListener(listener);
+            ++results[result];
+            listener = nullptr;
+        }
+
+        // Reclaim vector memory; we likely won't need it again.
+        listeners = std::vector<android::sp<IVoldCheckpointListener>>();
+    }
+
+    LOG(DEBUG) << "notifyCheckpointListeners notified " << results[NotifyResult::SUCCESS]
+               << " listeners (" << results[NotifyResult::BINDER_DEAD] << " dead, "
+               << results[NotifyResult::CALL_FAILED] << " failed)";
+}
+
+bool NeedsCheckpoint() EXCLUSIVE_LOCKS_REQUIRED(isCheckpointingLock) {
+    // Make sure we only return true during boot. See b/138952436 for discussion
+    if (needsCheckpointWasCalled) return isCheckpointing;
+    needsCheckpointWasCalled = true;
+
+    bool ret;
+    std::string content;
+    auto module = BootControlClient::WaitForService();
+
+    if (isCheckpointing) return true;
+
+    // In case of INVALID slot or other failures, we do not perform checkpoint.
+    if (module && !module->IsSlotMarkedSuccessful(module->GetCurrentSlot()).value_or(true)) {
+        isCheckpointing = true;
+        return true;
+    }
+    ret = android::base::ReadFileToString(kMetadataCPFile, &content);
+    if (ret && content != "0") {
+        isCheckpointing = true;
+        return true;
+    }
+
+    // Leave isCheckpointing false and notify listeners now that we know we don't need one
+    notifyCheckpointListeners();
+    return false;
+}
+
+}  // namespace
+
 Status cp_commitChanges() {
+    LOG(INFO) << "cp_commitChanges called";
+
     std::lock_guard<std::mutex> lock(isCheckpointingLock);
 
     if (android::base::GetProperty("persist.vold.dont_commit_checkpoint", "0") == "1") {
@@ -204,6 +282,12 @@ Status cp_commitChanges() {
         LOG(ERROR) << "Failed to get BootControl HAL, not marking slot as successful.";
     }
 
+    if (!needsCheckpointWasCalled) {
+        LOG(ERROR) << "commitChanges called before needsCheckpoint/prepareCheckpoint";
+        return error(
+                EINVAL,
+                "needsCheckpoint and/or prepareCheckpoint must be called before commitChanges.");
+    }
     if (!isCheckpointing) {
         LOG(INFO) << "NOT COMMITTING CHECKPOINT BECAUSE isCheckpointing == false";
         return Status::ok();
@@ -227,10 +311,26 @@ Status cp_commitChanges() {
 
         if (fstab_rec->fs_mgr_flags.checkpoint_fs) {
             if (fstab_rec->fs_type == "f2fs") {
-                std::string options = mount_rec.fs_options + ",checkpoint=enable";
+                std::string options = mount_rec.fs_options + ",discard,checkpoint=enable";
+
+                auto start_time = std::chrono::steady_clock::now();
                 if (mount(mount_rec.blk_device.c_str(), mount_rec.mount_point.c_str(), "none",
                           MS_REMOUNT | fstab_rec->flags, options.c_str())) {
                     return error(EINVAL, "Failed to remount");
+                }
+                auto end_time = std::chrono::steady_clock::now();
+
+                auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end_time -
+                                                                                      start_time);
+                int64_t latency_ms = duration.count();
+
+                LOG(INFO) << "Remount on " << mount_rec.mount_point << " took " << latency_ms
+                          << " ms.";
+
+                std::string latency_str = std::to_string(latency_ms);
+                if (!android::base::SetProperty("vold.udc.enable_checkpoint.latency.ms",
+                                                latency_str)) {
+                    LOG(WARNING) << "Failed to set property vold.udc.enable_checkpoint.latency.ms";
                 }
             }
         } else if (fstab_rec->fs_mgr_flags.checkpoint_blk && isBow) {
@@ -305,36 +405,20 @@ bool cp_needsRollback() {
 }
 
 bool cp_needsCheckpoint() {
+    LOG(INFO) << "cp_needsCheckpoint called";
+
     std::lock_guard<std::mutex> lock(isCheckpointingLock);
-
-    // Make sure we only return true during boot. See b/138952436 for discussion
-    if (needsCheckpointWasCalled) return isCheckpointing;
-    needsCheckpointWasCalled = true;
-
-    bool ret;
-    std::string content;
-    auto module = BootControlClient::WaitForService();
-
-    if (isCheckpointing) return true;
-
-    // In case of INVALID slot or other failures, we do not perform checkpoint.
-    if (module && !module->IsSlotMarkedSuccessful(module->GetCurrentSlot()).value_or(true)) {
-        isCheckpointing = true;
-        return true;
-    }
-    ret = android::base::ReadFileToString(kMetadataCPFile, &content);
-    if (ret && content != "0") {
-        isCheckpointing = true;
-        return true;
-    }
-
-    // Leave isCheckpointing false and notify listeners now that we know we don't need one
-    notifyCheckpointListeners();
-    return false;
+    return NeedsCheckpoint();
 }
 
-bool cp_isCheckpointing() {
-    return isCheckpointing;
+Status cp_isCheckpointing(bool& result) {
+    std::lock_guard<std::mutex> lock(isCheckpointingLock);
+    if (!needsCheckpointWasCalled) {
+        return error(EINVAL, "needsCheckpoint must be called before isCheckpointing.");
+    }
+
+    result = isCheckpointing;
+    return Status::ok();
 }
 
 namespace {
@@ -355,11 +439,22 @@ static void cp_healthDaemon(std::string mnt_pnt, std::string blk_device, bool is
             GetUintProperty(kMinFreeBytesProp, min_free_bytes_default, (uint64_t)-1);
     bool commit_on_full = GetBoolProperty(kCommitOnFullProp, commit_on_full_default);
 
+    auto keepLooping = []() -> bool {
+        // Need to lock to read needsCheckpointWasCalled and isCheckpointing, but we don't need to
+        // hold the lock during the body of the loop.
+        //
+        // Technically, in between loop iterations, the client could resetCheckpoint, then
+        // prepareCheckpoint again and this daemon would keep running even though the new checkpoint
+        // would have created its own daemon, but it's not a problem to have two running at once.
+        std::lock_guard<std::mutex> lock(isCheckpointingLock);
+        return needsCheckpointWasCalled && isCheckpointing;
+    };
+
     struct timespec req;
     req.tv_sec = msleeptime / 1000;
     msleeptime %= 1000;
     req.tv_nsec = msleeptime * 1000000;
-    while (isCheckpointing) {
+    while (keepLooping()) {
         uint64_t free_bytes = 0;
         if (is_fs_cp) {
             statvfs(mnt_pnt.c_str(), &data);
@@ -394,7 +489,7 @@ Status cp_prepareCheckpoint() {
     // Log to notify CTS - see b/137924328 for context
     LOG(INFO) << "cp_prepareCheckpoint called";
     std::lock_guard<std::mutex> lock(isCheckpointingLock);
-    if (!isCheckpointing) {
+    if (!NeedsCheckpoint()) {
         return Status::ok();
     }
 
@@ -826,13 +921,29 @@ Status cp_markBootAttempt() {
     return Status::ok();
 }
 
-void cp_resetCheckpoint() {
+Status cp_resetCheckpoint() {
     std::lock_guard<std::mutex> lock(isCheckpointingLock);
+    if (!needsCheckpointWasCalled) {
+        return Status::ok();
+    }
+
+    if (isCheckpointing) {
+        return error(EINVAL, "Can't reset checkpoint while a checkpoint is in progress.");
+    }
+
     needsCheckpointWasCalled = false;
+    return Status::ok();
 }
 
-bool cp_registerCheckpointListener(
-        android::sp<android::system::vold::IVoldCheckpointListener> listener) {
+void cp_cancelCheckpoint() {
+    std::lock_guard<std::mutex> lock(isCheckpointingLock);
+    isCheckpointing = false;
+    isBow = false;
+    needsCheckpointWasCalled = true;
+    notifyCheckpointListeners();
+}
+
+bool cp_registerCheckpointListener(android::sp<IVoldCheckpointListener> listener) {
     std::lock_guard<std::mutex> checkpointGuard(isCheckpointingLock);
     if (needsCheckpointWasCalled && !isCheckpointing) {
         // Either checkpoint already committed or we didn't need one

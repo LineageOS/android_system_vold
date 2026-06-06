@@ -40,6 +40,8 @@ bool defaultkey_setup_ext_volume(const std::string& label, const std::string& bl
 
 bool destroy_dsu_metadata_key(const std::string& dsu_slot);
 
+void setup_zram_writeback_dm_device();
+
 }  // namespace vold
 }  // namespace android
 #endif

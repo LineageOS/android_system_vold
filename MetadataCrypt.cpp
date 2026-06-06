@@ -52,6 +52,7 @@ using android::base::Basename;
 using android::fs_mgr::FstabEntry;
 using android::fs_mgr::GetEntryForMountPoint;
 using android::fscrypt::GetFirstApiLevel;
+using android::fscrypt::KeyType;
 using android::vold::KeyBuffer;
 using namespace android::dm;
 using namespace std::chrono_literals;
@@ -61,7 +62,7 @@ struct CryptoOptions {
     struct CryptoType cipher = invalid_crypto_type;
     bool use_legacy_options_format = false;
     bool set_dun = true;  // Non-legacy driver always sets DUN
-    bool use_hw_wrapped_key = false;
+    KeyType key_type = KeyType::kRaw;
 };
 
 static const std::string kDmNameUserdata = "userdata";
@@ -81,7 +82,7 @@ static_assert(isValidCryptoType(64, legacy_aes_256_xts),
 
 // Returns KeyGeneration suitable for key as described in CryptoOptions
 const KeyGeneration makeGen(const CryptoOptions& options) {
-    return KeyGeneration{options.cipher.get_keysize(), true, options.use_hw_wrapped_key};
+    return KeyGeneration{options.cipher.get_keysize(), true, options.key_type};
 }
 
 void defaultkey_precreate_dm_device() {
@@ -161,14 +162,7 @@ static bool create_crypto_blk_dev(const std::string& dm_name, const std::string&
     *nr_sec &= ~7;
 
     KeyBuffer module_key;
-    if (options.use_hw_wrapped_key) {
-        if (!exportWrappedStorageKey(key, &module_key)) {
-            LOG(ERROR) << "Failed to get ephemeral wrapped key";
-            return false;
-        }
-    } else {
-        module_key = key;
-    }
+    if (!prepareKeyForUse(key, options.key_type, &module_key)) return false;
 
     KeyBuffer hex_key_buffer;
     if (android::vold::StrToHex(module_key, hex_key_buffer) != android::OK) {
@@ -181,7 +175,18 @@ static bool create_crypto_blk_dev(const std::string& dm_name, const std::string&
                                                        hex_key, blk_device, 0);
     if (options.use_legacy_options_format) target->SetUseLegacyOptionsFormat();
     if (options.set_dun) target->SetSetDun();
-    if (options.use_hw_wrapped_key) target->SetWrappedKeyV0();
+
+    switch (options.key_type) {
+        case KeyType::kRaw:
+            break;
+        case KeyType::kHwWrappedV0:
+        case KeyType::kHwWrapped:
+            // The dm-default-key option "wrappedkey_v0" actually works for both wrapped key
+            // versions.  Eventually a "wrappedkey" alias should be added and used, but for now just
+            // continue using "wrappedkey_v0".
+            target->SetWrappedKeyV0();
+            break;
+    }
 
     DmTable table;
     table.AddTarget(std::move(target));
@@ -236,7 +241,9 @@ static bool parse_options(const std::string& options_string, CryptoOptions* opti
 
     if (parts.size() == 2) {
         if (parts[1] == "wrappedkey_v0") {
-            options->use_hw_wrapped_key = true;
+            options->key_type = KeyType::kHwWrappedV0;
+        } else if (parts[1] == "wrappedkey") {
+            options->key_type = KeyType::kHwWrapped;
         } else {
             LOG(ERROR) << "Invalid metadata encryption flag: " << parts[1];
             return false;
@@ -287,6 +294,95 @@ class EncryptionInProgress {
     }
 };
 
+static bool get_metadata_crypto_options(const FstabEntry* data_rec, CryptoOptions* options) {
+    unsigned int options_format_version = android::base::GetUintProperty<unsigned int>(
+            "ro.crypto.dm_default_key.options_format.version",
+            (GetFirstApiLevel() <= __ANDROID_API_Q__ ? 1 : 2));
+
+    if (options_format_version == 1) {
+        if (!data_rec->metadata_encryption_options.empty()) {
+            LOG(ERROR) << "metadata_encryption options cannot be set in legacy mode";
+            return false;
+        }
+        options->cipher = legacy_aes_256_xts;
+        options->use_legacy_options_format = true;
+        options->set_dun = android::base::GetBoolProperty("ro.crypto.set_dun", false);
+        if (!options->set_dun && data_rec->fs_mgr_flags.checkpoint_blk) {
+            LOG(ERROR)
+                    << "Block checkpoints and metadata encryption require ro.crypto.set_dun option";
+            return false;
+        }
+    } else if (options_format_version == 2) {
+        std::string options_string = data_rec->metadata_encryption_options;
+        if (!parse_options(options_string, options)) return false;
+    } else {
+        LOG(ERROR) << "Unknown options_format_version: " << options_format_version;
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Sets up an encryption mapping with an ephemeral key over the partition specified by
+ * mmd.zram.writeback.partition_name, if set. The resulting mapped device is available at
+ * "/dev/block/mapper/zram_wb". The zram setup code later configures this as a writeback
+ * partition.
+ *
+ * It dynamically inherits and applies the same metadata encryption options (ciphers,
+ * hardware-wrapping parameters) defined for the primary /data filesystem in the device's
+ * fstab.
+ *
+ * This approach serves as a high-performance alternative to the legacy loopback method
+ * (which encrypts a swap file within /data/per_boot), while still allowing the system
+ * to gracefully fall back to the loopback path on devices that lack dedicated partition
+ * support.
+ */
+void setup_zram_writeback_dm_device() {
+    std::string partition_name =
+            android::base::GetProperty("mmd.zram.writeback.partition_name", "");
+    if (partition_name.empty()) {
+        return;
+    }
+
+    LOG(INFO) << "Configuring zram writeback DM device setup for partition: " << partition_name;
+    std::string blk_device_symlink = "/dev/block/by-name/" + partition_name;
+    std::string blk_device;
+    if (!android::base::Realpath(blk_device_symlink, &blk_device)) {
+        PLOG(ERROR) << "Failed to resolve realpath for zram writeback partition: "
+                    << blk_device_symlink;
+        return;
+    }
+    LOG(INFO) << "Resolved zram writeback partition: " << blk_device;
+
+    auto data_rec = GetEntryForMountPoint(&fstab_default, "/data");
+    if (!data_rec) {
+        LOG(ERROR) << "Failed to get fstab entry for /data to query metadata encryption options";
+        return;
+    }
+
+    CryptoOptions options;
+    if (!get_metadata_crypto_options(data_rec, &options)) {
+        LOG(ERROR) << "Failed to get metadata encryption options for zram writeback";
+        return;
+    }
+
+    KeyBuffer key;
+    if (!generateStorageKey(makeGen(options), &key)) {
+        LOG(ERROR) << "Failed to generate storage key for zram writeback";
+        return;
+    }
+
+    uint64_t nr_sec = 0;
+    std::string crypto_blkdev;
+    if (!create_crypto_blk_dev("zram_wb", blk_device, key, options, &crypto_blkdev, &nr_sec,
+                               false)) {
+        LOG(ERROR) << "Could not create zram writeback default-key device zram_wb";
+        return;
+    }
+
+    LOG(INFO) << "Successfully created zram writeback DM device: " << crypto_blkdev;
+}
+
 bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::string& mount_point,
                                       bool needs_encrypt, bool should_format,
                                       const std::string& fs_type, bool is_zoned,
@@ -314,34 +410,15 @@ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::
         return false;
     }
 
-    unsigned int options_format_version = android::base::GetUintProperty<unsigned int>(
-            "ro.crypto.dm_default_key.options_format.version",
-            (GetFirstApiLevel() <= __ANDROID_API_Q__ ? 1 : 2));
-
     CryptoOptions options;
-    if (options_format_version == 1) {
-        if (!data_rec->metadata_encryption_options.empty()) {
-            LOG(ERROR) << "metadata_encryption options cannot be set in legacy mode";
-            return false;
-        }
-        options.cipher = legacy_aes_256_xts;
-        options.use_legacy_options_format = true;
-        options.set_dun = android::base::GetBoolProperty("ro.crypto.set_dun", false);
-        if (!options.set_dun && data_rec->fs_mgr_flags.checkpoint_blk) {
-            LOG(ERROR)
-                    << "Block checkpoints and metadata encryption require ro.crypto.set_dun option";
-            return false;
-        }
-    } else if (options_format_version == 2) {
-        if (!parse_options(data_rec->metadata_encryption_options, &options)) return false;
-    } else {
-        LOG(ERROR) << "Unknown options_format_version: " << options_format_version;
-        return false;
-    }
+    if (!get_metadata_crypto_options(data_rec, &options)) return false;
 
     auto default_metadata_key_dir = data_rec->metadata_key_dir;
-    if (!user_devices.empty()) {
+    auto use_subdirs = false;
+    if (!user_devices.empty() &&
+        (should_format || pathExists(default_metadata_key_dir + "/default"))) {
         default_metadata_key_dir = default_metadata_key_dir + "/default";
+        use_subdirs = true;
     }
     auto gen = needs_encrypt ? makeGen(options) : neverGen();
     KeyBuffer key;
@@ -364,6 +441,10 @@ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::
         std::string name = Basename(device);
         auto metadata_key_dir = data_rec->metadata_key_dir + "/" + name;
 
+        if (!use_subdirs) {
+            break;
+        }
+
         if (!read_key(metadata_key_dir, gen, false, &key)) {
             LOG(ERROR) << "read_key failed with zoned device: " << device;
             return false;
@@ -380,6 +461,7 @@ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::
         EncryptionInProgress marker(*data_rec);
         if (!marker.Mark()) return false;
         if (should_format) {
+            android::vold::cp_cancelCheckpoint();
             status_t error;
 
             if (fs_type == "ext4") {
@@ -398,7 +480,7 @@ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::
             }
             LOG(DEBUG) << "Format of " << crypto_blkdev << " for " << mount_point << " succeeded.";
         } else {
-            if (!user_devices.empty()) {
+            if (!user_devices.empty() && fs_mgr_is_f2fs(blk_device)) {
                 LOG(ERROR) << "encrypt_inplace cannot support zoned or userdata_exp device; should "
                               "format it.";
                 return false;
