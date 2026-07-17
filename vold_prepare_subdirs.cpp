@@ -290,6 +290,12 @@ static bool prepare_subdirs(const std::string& volume_uuid, int user_id, int fla
             if (!prepare_dir(sehandle, 0700, AID_WIFI, AID_WIFI, wpa_path)) {
                 return false;
             }
+
+            auto profcollectd_ce_path = misc_ce_path + "/profcollectd";
+            if (!prepare_dir_for_user(sehandle, 02770, AID_PROFCOLLECTD, AID_SYSTEM,
+                                      profcollectd_ce_path, user_id)) {
+                return false;
+            }
         }
     }
     return true;
