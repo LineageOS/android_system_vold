@@ -29,6 +29,7 @@ cc_defaults {
     name: "vold_default_libs",
 
     static_libs: [
+        "libmeminfo_page_size",
         "android.security.maintenance-ndk",
         "libasync_safe",
         "libavb",
