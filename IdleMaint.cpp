@@ -53,11 +53,6 @@ using std::string_literals::operator""s;
 namespace android {
 namespace vold {
 
-enum class PathTypes {
-    kMountPoint = 1,
-    kBlkDevice,
-};
-
 enum class IdleMaintStats {
     kStopped = 1,
     kRunning,
@@ -90,8 +85,14 @@ static bool isSupportedFsType(const std::string& fs_type) {
     return fs_type == "ext4" || fs_type == "f2fs";
 }
 
-static void addFromVolumeManager(std::list<std::string>* paths, PathTypes path_type) {
+using internal::addFromVolumeManager;
+using internal::PathTypes;
+
+namespace internal {
+
+void addFromVolumeManager(std::list<std::string>* paths, PathTypes path_type) {
     VolumeManager* vm = VolumeManager::Instance();
+    std::lock_guard<std::mutex> lock(vm->getLock());
     std::list<std::string> privateIds;
     vm->listVolumes(VolumeBase::Type::kPrivate, privateIds);
     for (const auto& id : privateIds) {
@@ -110,6 +111,8 @@ static void addFromVolumeManager(std::list<std::string>* paths, PathTypes path_t
         }
     }
 }
+
+}  // namespace internal
 
 static void addFromFstab(std::list<std::string>* paths, PathTypes path_type, bool only_data_part) {
     std::string previous_mount_point;
