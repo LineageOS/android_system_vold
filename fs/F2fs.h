@@ -34,6 +34,9 @@ status_t Format(const std::string& source, const bool is_zoned,
                 const std::vector<std::string>& user_devices,
                 const std::vector<bool>& device_aliased, int64_t length = 0);
 
+status_t ControlAliasingSpace(const std::string& target_file_path, bool allocate);
+status_t GetAliasingState(const std::string& target_file_path, int32_t* out_state);
+
 }  // namespace f2fs
 }  // namespace vold
 }  // namespace android

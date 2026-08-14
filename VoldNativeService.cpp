@@ -42,6 +42,7 @@
 #include "VolumeManager.h"
 #include "WriteBooster.h"
 #include "cryptfs.h"
+#include "fs/F2fs.h"
 #include "incfs.h"
 
 using namespace std::literals;
@@ -1009,6 +1010,18 @@ binder::Status VoldNativeService::destroyDsuMetadataKey(const std::string& dsuSl
 binder::Status VoldNativeService::getStorageSize(int64_t* storageSize) {
     ENFORCE_SYSTEM_OR_ROOT;
     return translate(GetStorageSize(storageSize));
+}
+
+binder::Status VoldNativeService::controlAliasingSpace(const std::string& targetFilePath,
+                                                       bool allocate) {
+    ENFORCE_SYSTEM_OR_ROOT;
+    return translate(f2fs::ControlAliasingSpace(targetFilePath, allocate));
+}
+
+binder::Status VoldNativeService::getAliasingState(const std::string& targetFilePath,
+                                                   int32_t* _aidl_return) {
+    ENFORCE_SYSTEM_OR_ROOT;
+    return translate(f2fs::GetAliasingState(targetFilePath, _aidl_return));
 }
 
 }  // namespace vold
