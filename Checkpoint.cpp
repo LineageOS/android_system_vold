@@ -660,7 +660,7 @@ typedef std::map<sector_t, bool> Used_Sectors;
 
 bool checkCollision(Used_Sectors& used_sectors, sector_t start, sector_t end) {
     auto second_overlap = used_sectors.upper_bound(start);
-    auto first_overlap = --second_overlap;
+    auto first_overlap = std::prev(second_overlap);
 
     if (first_overlap->second) {
         return true;
