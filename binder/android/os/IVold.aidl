@@ -151,6 +151,36 @@ interface IVold {
     boolean setWriteBoosterBufferOn(boolean enable);
     int getWriteBoosterLifeTimeEstimate();
 
+    /**
+     * Controls the space allocated for F2FS dynamic device aliasing.
+     *
+     * If allocate is true, this reserves a portion of storage space from the general
+     * userdata pool to reserve it exclusively for a special purpose via ioctl
+     * (F2FS_IOC_RESERVE_DEV_ALIAS). If the kernel does not support this dynamic interface,
+     * it will fail with -EOPNOTSUPP.
+     *
+     * If allocate is false, this releases that reserved space back to the general userdata
+     * storage pool so it can be used for general userdata purposes. On newer kernels, it uses
+     * the specialized reclamation interface (F2FS_IOC_RELEASE_DEV_ALIAS) without deleting the
+     * file. On legacy kernels that do not support the ioctl, it gracefully falls back to deleting
+     * the target device aliasing file (unlink).
+     *
+     * This feature is specific to F2FS filesystems supporting dynamic device aliasing.
+     *
+     * @param targetFilePath Absolute path to the device aliasing target file.
+     * @param allocate If true, reserve space from general userdata for a special purpose.
+     *                 If false, release the reserved special-purpose space back to the general userdata pool.
+     */
+    void controlAliasingSpace(@utf8InCpp String targetFilePath, boolean allocate);
+
+    /**
+     * Gets the current allocation state of the F2FS device aliasing partition.
+     *
+     * @param targetFilePath Absolute path to the device aliasing target file.
+     * @return 0 if released (in-service for userdata), 1 if reserved (aliased for external use).
+     */
+    int getAliasingState(@utf8InCpp String targetFilePath);
+
     const int FSTRIM_FLAG_DEEP_TRIM = 1;
 
     const int MOUNT_FLAG_PRIMARY = 1;
