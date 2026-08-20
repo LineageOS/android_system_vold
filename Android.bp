@@ -39,6 +39,7 @@ cc_defaults {
         "libfec",
         "libfs_avb",
         "libfs_mgr",
+        "libstatslog_vold",
         "libvold_binder",
         "android.system.vold-V1-cpp",
         "libcasefoldingremover",
@@ -46,6 +47,7 @@ cc_defaults {
     shared_libs: [
         "android.hardware.boot@1.0",
         "android.hardware.boot-V1-ndk",
+        "android.os.statsbootstrap_aidl-cpp",
         "libboot_control_client",
         "libbase",
         "libbinder",
@@ -65,6 +67,7 @@ cc_defaults {
         "liblog",
         "liblogwrap",
         "libselinux",
+        "libstatsbootstrap",
         "libsysutils",
         "libutils",
     ],
@@ -140,6 +143,7 @@ cc_library_static {
         "RandUtils.cpp",
         "Utils.cpp",
         "VendorVoldNativeService.cpp",
+        "VerityFecReporter.cpp",
         "VoldNativeService.cpp",
         "VoldNativeServiceValidation.cpp",
         "VoldUtil.cpp",
@@ -290,4 +294,15 @@ aconfig_declarations {
 cc_aconfig_library {
     name: "vold_flags_c_lib",
     aconfig_declarations: "vold_flags",
+}
+
+cc_atomslog_library_static {
+    name: "libstatslog_vold",
+    atoms_module: "vold",
+    namespace: "android,vold,stats",
+    interface: "bootstrap",
+    shared_libs: [
+        "android.os.statsbootstrap_aidl-cpp",
+        "libstatsbootstrap",
+    ],
 }
