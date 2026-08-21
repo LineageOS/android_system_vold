@@ -20,6 +20,7 @@
 #include "MetadataCrypt.h"
 #include "NetlinkManager.h"
 #include "VendorVoldNativeService.h"
+#include "VerityFecReporter.h"
 #include "VoldNativeService.h"
 #include "VoldUtil.h"
 #include "VolumeManager.h"
@@ -157,6 +158,8 @@ int main(int argc, char** argv) {
     coldboot("/sys/block");
 
     ATRACE_END();
+
+    android::vold::ReportVerityFecStats();
 
     android::IPCThreadState::self()->joinThreadPool();
     LOG(INFO) << "vold shutting down";
