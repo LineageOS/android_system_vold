@@ -48,6 +48,8 @@ namespace vold {
  * volumes and removes any bind mounts before finally unmounting itself.
  */
 class VolumeBase {
+    friend class VolumeManagerTest;
+
   public:
     virtual ~VolumeBase();
 
