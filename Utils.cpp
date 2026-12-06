@@ -805,6 +805,15 @@ status_t ForkTimeout(int (*func)(void*), void* args, std::chrono::seconds timeou
     return OK;
 }
 
+// Allow an extra 20 seconds for every 128GiB.
+std::chrono::seconds GetUntrustedFsckTimeout(const std::string& path) {
+    uint64_t size = 0;
+    if (GetBlockDevSize(path, &size) != OK) {
+        return kUntrustedFsckSleepTime;
+    }
+    return kUntrustedFsckSleepTime + std::chrono::seconds(20) * (size / (128ULL << 30));
+}
+
 status_t ForkExecvpTimeout(const std::vector<std::string>& args, std::chrono::seconds timeout,
                            char* context) {
     int status;
