@@ -39,6 +39,7 @@ static const char* kVoldAppDataIsolationEnabled = "persist.sys.vold_app_data_iso
 static const char* kExternalStorageSdcardfs = "external_storage.sdcardfs.enabled";
 
 static constexpr std::chrono::seconds kUntrustedFsckSleepTime(45);
+static const char* kUntrustedFsckTimeoutProp = "ro.vold.untrusted_fsck_timeout";
 static constexpr std::chrono::seconds kUntrustedMountSleepTime(20);
 
 /* SELinux contexts used depending on the block device type */
@@ -111,6 +112,7 @@ status_t ReadMetadataUntrusted(const std::string& path, std::string* fsType, std
 status_t ForkTimeout(int (*func)(void*), void* args, std::chrono::seconds timeout);
 status_t ForkExecvp(const std::vector<std::string>& args,
                     std::vector<std::string>* output = nullptr, char* context = nullptr);
+std::chrono::seconds GetUntrustedFsckTimeout();
 status_t ForkExecvpTimeout(const std::vector<std::string>& args, std::chrono::seconds timeout,
                            char* context = nullptr);
 

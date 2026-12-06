@@ -805,6 +805,11 @@ status_t ForkTimeout(int (*func)(void*), void* args, std::chrono::seconds timeou
     return OK;
 }
 
+std::chrono::seconds GetUntrustedFsckTimeout() {
+    return std::chrono::seconds(android::base::GetUintProperty<uint64_t>(
+            kUntrustedFsckTimeoutProp, kUntrustedFsckSleepTime.count(), 3600));
+}
+
 status_t ForkExecvpTimeout(const std::vector<std::string>& args, std::chrono::seconds timeout,
                            char* context) {
     int status;
