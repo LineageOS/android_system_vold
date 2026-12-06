@@ -454,48 +454,56 @@ int VolumeManager::onUserRemoved(userid_t userId) {
     return 0;
 }
 
+void VolumeManager::forSharedPublicVolumes(userid_t userId,
+                                           const std::function<void(PublicVolume*)>& fn) {
+    userid_t sharedStorageUserId = getSharedStorageUser(userId);
+    if (sharedStorageUserId != USER_UNKNOWN) {
+        std::list<std::string> public_vols;
+        listVolumes(VolumeBase::Type::kPublic, public_vols);
+        for (const std::string& id : public_vols) {
+            PublicVolume* pvol = static_cast<PublicVolume*>(findVolume(id).get());
+            if (pvol->getState() != VolumeBase::State::kMounted) {
+                continue;
+            }
+            if (pvol->isVisible() == 0) {
+                continue;
+            }
+            userid_t mountUserId = pvol->getMountUserId();
+            if (userId == mountUserId) {
+                // No need to bind/unbind mount for the user that owns the mount
+                continue;
+            }
+
+            if (mountUserId != sharedStorageUserId) {
+                // No need to bind/unbind if the user does not share storage with the mount owner
+                continue;
+            }
+
+            fn(pvol);
+        }
+    }
+}
+
 int VolumeManager::onUserStarted(userid_t userId) {
     LOG(INFO) << "onUserStarted: " << userId;
 
     if (mStartedUsers.find(userId) == mStartedUsers.end()) {
         createEmulatedVolumesForUser(userId);
 
-        userid_t sharedStorageUserId = VolumeManager::Instance()->getSharedStorageUser(userId);
-        if (sharedStorageUserId != USER_UNKNOWN) {
-            std::list<std::string> public_vols;
-            listVolumes(VolumeBase::Type::kPublic, public_vols);
-            for (const std::string& id : public_vols) {
-                PublicVolume *pvol = static_cast<PublicVolume *>(findVolume(id).get());
-                if (pvol->getState() != VolumeBase::State::kMounted) {
-                    continue;
-                }
-                if (pvol->isVisible() == 0) {
-                    continue;
-                }
-                userid_t mountUserId = pvol->getMountUserId();
-                if (userId == mountUserId) {
-                    // No need to bind mount for the user that owns the mount
-                    continue;
-                }
-
-                if (mountUserId != sharedStorageUserId) {
-                    // No need to bind if the user does not share storage with the mount owner
-                    continue;
-                }
-                // Create mount directory for the user as there is a chance that no other Volume is
-                // mounted for the user (ex: if the user is just started),
-                // so /mnt/user/user_id  does not exist yet.
-                auto mountDirStatus = android::vold::PrepareMountDirForUser(userId);
-                if (mountDirStatus != OK) {
-                    LOG(ERROR) << "Failed to create Mount Directory for user " << userId;
-                }
-                auto bindMountStatus = pvol->bindMountForUser(userId);
-                if (bindMountStatus != OK) {
-                    LOG(ERROR) << "Bind Mounting Public Volume: " << pvol << " for user: " << userId
-                               << "Failed. Error: " << bindMountStatus;
-                }
+        forSharedPublicVolumes(userId, [userId](PublicVolume* pvol) {
+            // Create mount directory for the user as there is a chance that no other Volume is
+            // mounted for the user (ex: if the user is just started),
+            // so /mnt/user/user_id  does not exist yet.
+            auto mountDirStatus = android::vold::PrepareMountDirForUser(userId);
+            if (mountDirStatus != OK) {
+                LOG(ERROR) << "Failed to create Mount Directory for user " << userId;
             }
-        }
+            auto bindMountStatus = pvol->bindMountForUser(userId);
+            if (bindMountStatus != OK) {
+                LOG(ERROR) << "Bind Mounting Public Volume: " << pvol << " for user: " << userId
+                           << "Failed. Error: " << bindMountStatus;
+            }
+        });
     }
 
     mStartedUsers.insert(userId);
@@ -510,35 +518,12 @@ int VolumeManager::onUserStopped(userid_t userId) {
     if (mStartedUsers.find(userId) != mStartedUsers.end()) {
         destroyEmulatedVolumesForUser(userId);
 
-        userid_t sharedStorageUserId = VolumeManager::Instance()->getSharedStorageUser(userId);
-        if (sharedStorageUserId != USER_UNKNOWN) {
-            std::list<std::string> public_vols;
-            listVolumes(VolumeBase::Type::kPublic, public_vols);
-            for (const std::string &id: public_vols) {
-                PublicVolume *pvol = static_cast<PublicVolume *>(findVolume(id).get());
-                if (pvol->getState() != VolumeBase::State::kMounted) {
-                    continue;
-                }
-                if (pvol->isVisible() == 0) {
-                    continue;
-                }
-                userid_t mountUserId = pvol->getMountUserId();
-                if (userId == mountUserId) {
-                    // No need to remove bind mount for the user that owns the mount
-                    continue;
-                }
-                if (mountUserId != sharedStorageUserId) {
-                    // No need to remove bind mount
-                    // if the user does not share storage with the mount owner
-                    continue;
-                }
-                LOG(INFO) << "Removing Public Volume Bind Mount for: " << userId;
-                auto mountPath = GetFuseMountPathForUser(userId, pvol->getStableName());
-                android::vold::ForceUnmount(mountPath);
-                rmdir(mountPath.c_str());
-            }
-        }
-
+        forSharedPublicVolumes(userId, [userId](PublicVolume* pvol) {
+            LOG(INFO) << "Removing Public Volume Bind Mount for: " << userId;
+            auto mountPath = GetFuseMountPathForUser(userId, pvol->getStableName());
+            android::vold::ForceUnmount(mountPath);
+            rmdir(mountPath.c_str());
+        });
     }
 
     mStartedUsers.erase(userId);

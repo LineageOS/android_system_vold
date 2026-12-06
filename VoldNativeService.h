@@ -173,6 +173,9 @@ class VoldNativeService : public BinderService<VoldNativeService>, public os::Bn
     binder::Status setWriteBoosterBufferFlush(bool enable, bool* _aidl_return);
     binder::Status setWriteBoosterBufferOn(bool enable, bool* _aidl_return);
     binder::Status getWriteBoosterLifeTimeEstimate(int32_t* _aidl_return);
+
+    binder::Status controlAliasingSpace(const std::string& targetFilePath, bool allocate);
+    binder::Status getAliasingState(const std::string& targetFilePath, int32_t* _aidl_return);
 };
 
 }  // namespace vold

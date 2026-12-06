@@ -21,6 +21,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 
+#include <functional>
 #include <list>
 #include <mutex>
 #include <set>
@@ -40,7 +41,16 @@
 #include "model/DiskPartition.h"
 #include "model/VolumeBase.h"
 
+namespace android {
+namespace vold {
+class PublicVolume;
+class VolumeManagerTest;
+}  // namespace vold
+}  // namespace android
+
 class VolumeManager {
+    friend class android::vold::VolumeManagerTest;
+
   private:
     static VolumeManager* sInstance;
 
@@ -217,6 +227,8 @@ class VolumeManager {
 
     void createEmulatedVolumesForUser(userid_t userId);
     void destroyEmulatedVolumesForUser(userid_t userId);
+    void forSharedPublicVolumes(userid_t userId,
+                                const std::function<void(android::vold::PublicVolume*)>& fn);
 
     void handleDiskAdded(const std::shared_ptr<android::vold::Disk>& disk);
     void handleDiskChanged(dev_t device);

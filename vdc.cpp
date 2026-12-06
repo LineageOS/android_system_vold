@@ -223,6 +223,15 @@ int main(int argc, char** argv) {
         checkStatus(args, vold->resetCheckpoint());
     } else if (args[0] == "keymaster" && args[1] == "earlyBootEnded") {
         checkStatus(args, vold->earlyBootEnded());
+    } else if (args[0] == "volume" && args[1] == "controlAliasingSpace" && args.size() == 4) {
+        auto allocate = android::base::ParseBool(args[3]);
+        if (allocate == android::base::ParseBoolResult::kError) exit(EINVAL);
+        checkStatus(args, vold->controlAliasingSpace(
+                                  args[2], allocate == android::base::ParseBoolResult::kTrue));
+    } else if (args[0] == "volume" && args[1] == "getAliasingState" && args.size() == 3) {
+        int32_t state = 0;
+        checkStatus(args, vold->getAliasingState(args[2], &state));
+        return state;
     } else {
         LOG(ERROR) << "Raw commands are no longer supported";
         exit(EINVAL);

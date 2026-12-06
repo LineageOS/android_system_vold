@@ -42,6 +42,7 @@
 #include "VolumeManager.h"
 #include "WriteBooster.h"
 #include "cryptfs.h"
+#include "fs/F2fs.h"
 #include "incfs.h"
 
 using namespace std::literals;
@@ -130,10 +131,13 @@ status_t VoldNativeService::start() {
 }
 
 status_t VoldNativeService::dump(int fd, const Vector<String16>& /* args */) {
-    const binder::Status dump_permission = CheckPermission(kDump);
-    if (!dump_permission.isOk()) {
-        dprintf(fd, "%s\n", dump_permission.toString8().c_str());
-        return PERMISSION_DENIED;
+    uid_t uid = IPCThreadState::self()->getCallingUid();
+    if (uid != AID_ROOT && uid != AID_SYSTEM && uid != AID_SHELL) {
+        const binder::Status dump_permission = CheckPermission(kDump);
+        if (!dump_permission.isOk()) {
+            dprintf(fd, "%s\n", dump_permission.toString8().c_str());
+            return PERMISSION_DENIED;
+        }
     }
 
     ACQUIRE_LOCK;
@@ -1006,6 +1010,18 @@ binder::Status VoldNativeService::destroyDsuMetadataKey(const std::string& dsuSl
 binder::Status VoldNativeService::getStorageSize(int64_t* storageSize) {
     ENFORCE_SYSTEM_OR_ROOT;
     return translate(GetStorageSize(storageSize));
+}
+
+binder::Status VoldNativeService::controlAliasingSpace(const std::string& targetFilePath,
+                                                       bool allocate) {
+    ENFORCE_SYSTEM_OR_ROOT;
+    return translate(f2fs::ControlAliasingSpace(targetFilePath, allocate));
+}
+
+binder::Status VoldNativeService::getAliasingState(const std::string& targetFilePath,
+                                                   int32_t* _aidl_return) {
+    ENFORCE_SYSTEM_OR_ROOT;
+    return translate(f2fs::GetAliasingState(targetFilePath, _aidl_return));
 }
 
 }  // namespace vold
