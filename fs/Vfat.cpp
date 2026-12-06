@@ -35,6 +35,7 @@
 
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
+#include <android-base/unique_fd.h>
 #include <selinux/selinux.h>
 
 #include <logwrap/logwrap.h>
@@ -57,14 +58,42 @@ bool IsSupported() {
            IsFilesystemSupported("vfat");
 }
 
+// Linux tracks the dirty state in the boot sector, fsck_msdos only checks FAT[1].
+static bool IsDirtyOnLinux(const std::string& source) {
+    constexpr off_t kFatSectorsOffset = 0x16;
+    constexpr off_t kFat16StateOffset = 0x25;
+    constexpr off_t kFat32StateOffset = 0x41;
+    constexpr uint8_t kFatStateDirty = 0x01;
+
+    android::base::unique_fd fd(open(source.c_str(), O_RDONLY | O_CLOEXEC));
+    if (fd == -1) {
+        PLOG(WARNING) << "Failed to open " << source;
+        return true;
+    }
+
+    uint8_t bs[512];
+    if (TEMP_FAILURE_RETRY(pread(fd, bs, sizeof(bs), 0)) != sizeof(bs)) {
+        PLOG(WARNING) << "Failed to read boot sector of " << source;
+        return true;
+    }
+
+    // FAT32 has no 16-bit FAT size.
+    bool fat32 = bs[kFatSectorsOffset] == 0 && bs[kFatSectorsOffset + 1] == 0;
+    return bs[fat32 ? kFat32StateOffset : kFat16StateOffset] & kFatStateDirty;
+}
+
 status_t Check(const std::string& source) {
+    bool force = IsDirtyOnLinux(source);
+
     int pass = 1;
     int rc = 0;
     do {
         std::vector<std::string> cmd;
         cmd.push_back(kFsckPath);
         cmd.push_back("-p");
-        cmd.push_back("-f");
+        if (force || pass > 1) {
+            cmd.push_back("-f");
+        }
         cmd.push_back("-y");
         cmd.push_back(source);
 
