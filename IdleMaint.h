@@ -17,6 +17,10 @@
 #ifndef ANDROID_VOLD_IDLE_MAINT_H
 #define ANDROID_VOLD_IDLE_MAINT_H
 
+#include <cstdint>
+#include <list>
+#include <string>
+
 #include "android/os/IVoldTaskListener.h"
 
 namespace android {
@@ -34,6 +38,16 @@ void SetMaxLockElapsedTime(int maxTime);
 void RefreshLatestWrite();
 int32_t GetWriteAmount();
 
+namespace internal {
+
+enum class PathTypes {
+    kMountPoint = 1,
+    kBlkDevice,
+};
+
+void addFromVolumeManager(std::list<std::string>* paths, PathTypes path_type);
+
+}  // namespace internal
 }  // namespace vold
 }  // namespace android
 

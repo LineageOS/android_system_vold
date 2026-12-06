@@ -295,6 +295,97 @@ class EncryptionInProgress {
     }
 };
 
+static bool get_metadata_crypto_options(const FstabEntry* data_rec, CryptoOptions* options) {
+    unsigned int options_format_version = android::base::GetUintProperty<unsigned int>(
+            "ro.crypto.dm_default_key.options_format.version",
+            (GetFirstApiLevel() <= __ANDROID_API_Q__ ? 1 : 2));
+
+    if (options_format_version == 1) {
+        if (!data_rec->metadata_encryption_options.empty()) {
+            LOG(ERROR) << "metadata_encryption options cannot be set in legacy mode";
+            return false;
+        }
+        options->cipher = legacy_aes_256_xts;
+        options->use_legacy_options_format = true;
+        if (is_metadata_wrapped_key_supported())
+            options.key_type = KeyType::kHwWrappedV0;
+        options->set_dun = android::base::GetBoolProperty("ro.crypto.set_dun", false);
+        if (!options->set_dun && data_rec->fs_mgr_flags.checkpoint_blk) {
+            LOG(ERROR)
+                    << "Block checkpoints and metadata encryption require ro.crypto.set_dun option";
+            return false;
+        }
+    } else if (options_format_version == 2) {
+        std::string options_string = data_rec->metadata_encryption_options;
+        if (!parse_options(options_string, options)) return false;
+    } else {
+        LOG(ERROR) << "Unknown options_format_version: " << options_format_version;
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Sets up an encryption mapping with an ephemeral key over the partition specified by
+ * mmd.zram.writeback.partition_name, if set. The resulting mapped device is available at
+ * "/dev/block/mapper/zram_wb". The zram setup code later configures this as a writeback
+ * partition.
+ *
+ * It dynamically inherits and applies the same metadata encryption options (ciphers,
+ * hardware-wrapping parameters) defined for the primary /data filesystem in the device's
+ * fstab.
+ *
+ * This approach serves as a high-performance alternative to the legacy loopback method
+ * (which encrypts a swap file within /data/per_boot), while still allowing the system
+ * to gracefully fall back to the loopback path on devices that lack dedicated partition
+ * support.
+ */
+void setup_zram_writeback_dm_device() {
+    std::string partition_name =
+            android::base::GetProperty("mmd.zram.writeback.partition_name", "");
+    if (partition_name.empty()) {
+        return;
+    }
+
+    LOG(INFO) << "Configuring zram writeback DM device setup for partition: " << partition_name;
+    std::string blk_device_symlink = "/dev/block/by-name/" + partition_name;
+    std::string blk_device;
+    if (!android::base::Realpath(blk_device_symlink, &blk_device)) {
+        PLOG(ERROR) << "Failed to resolve realpath for zram writeback partition: "
+                    << blk_device_symlink;
+        return;
+    }
+    LOG(INFO) << "Resolved zram writeback partition: " << blk_device;
+
+    auto data_rec = GetEntryForMountPoint(&fstab_default, "/data");
+    if (!data_rec) {
+        LOG(ERROR) << "Failed to get fstab entry for /data to query metadata encryption options";
+        return;
+    }
+
+    CryptoOptions options;
+    if (!get_metadata_crypto_options(data_rec, &options)) {
+        LOG(ERROR) << "Failed to get metadata encryption options for zram writeback";
+        return;
+    }
+
+    KeyBuffer key;
+    if (!generateStorageKey(makeGen(options), &key)) {
+        LOG(ERROR) << "Failed to generate storage key for zram writeback";
+        return;
+    }
+
+    uint64_t nr_sec = 0;
+    std::string crypto_blkdev;
+    if (!create_crypto_blk_dev("zram_wb", blk_device, key, options, &crypto_blkdev, &nr_sec,
+                               false)) {
+        LOG(ERROR) << "Could not create zram writeback default-key device zram_wb";
+        return;
+    }
+
+    LOG(INFO) << "Successfully created zram writeback DM device: " << crypto_blkdev;
+}
+
 bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::string& mount_point,
                                       bool needs_encrypt, bool should_format,
                                       const std::string& fs_type, bool is_zoned,
@@ -322,32 +413,8 @@ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::
         return false;
     }
 
-    unsigned int options_format_version = android::base::GetUintProperty<unsigned int>(
-            "ro.crypto.dm_default_key.options_format.version",
-            (GetFirstApiLevel() <= __ANDROID_API_Q__ ? 1 : 2));
-
     CryptoOptions options;
-    if (options_format_version == 1) {
-        if (!data_rec->metadata_encryption_options.empty()) {
-            LOG(ERROR) << "metadata_encryption options cannot be set in legacy mode";
-            return false;
-        }
-        options.cipher = legacy_aes_256_xts;
-        options.use_legacy_options_format = true;
-        if (is_metadata_wrapped_key_supported())
-            options.key_type = KeyType::kHwWrappedV0;
-        options.set_dun = android::base::GetBoolProperty("ro.crypto.set_dun", false);
-        if (!options.set_dun && data_rec->fs_mgr_flags.checkpoint_blk) {
-            LOG(ERROR)
-                    << "Block checkpoints and metadata encryption require ro.crypto.set_dun option";
-            return false;
-        }
-    } else if (options_format_version == 2) {
-        if (!parse_options(data_rec->metadata_encryption_options, &options)) return false;
-    } else {
-        LOG(ERROR) << "Unknown options_format_version: " << options_format_version;
-        return false;
-    }
+    if (!get_metadata_crypto_options(data_rec, &options)) return false;
 
     auto default_metadata_key_dir = data_rec->metadata_key_dir;
     auto use_subdirs = false;
@@ -397,6 +464,7 @@ bool fscrypt_mount_metadata_encrypted(const std::string& blk_device, const std::
         EncryptionInProgress marker(*data_rec);
         if (!marker.Mark()) return false;
         if (should_format) {
+            android::vold::cp_cancelCheckpoint();
             status_t error;
 
             if (fs_type == "ext4") {

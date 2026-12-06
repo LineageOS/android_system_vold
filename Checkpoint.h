@@ -50,6 +50,8 @@ android::binder::Status cp_markBootAttempt();
 
 android::binder::Status cp_resetCheckpoint();
 
+void cp_cancelCheckpoint();
+
 bool cp_registerCheckpointListener(
         android::sp<android::system::vold::IVoldCheckpointListener> listener);
 }  // namespace vold

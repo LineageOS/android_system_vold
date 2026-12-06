@@ -62,22 +62,22 @@ int32_t GetWriteBoosterBufferSize() {
      * raw_device_capacity: in unit of 512 bytes (field width is 8 bytes)
      */
     auto allocation_unit_size = readHexValue<uint8_t>("geometry_descriptor/allocation_unit_size");
-    if (!allocation_unit_size.ok()) {
+    if (!allocation_unit_size.has_value()) {
         return -1;
     }
 
     auto segment_size = readHexValue<uint32_t>("geometry_descriptor/segment_size");
-    if (!segment_size.ok()) {
+    if (!segment_size.has_value()) {
         return -1;
     }
 
     auto wb_cur_buf = readHexValue<uint32_t>("attributes/wb_cur_buf");
-    if (!wb_cur_buf.ok()) {
+    if (!wb_cur_buf.has_value()) {
         return -1;
     }
 
     auto raw_device_capacity = readHexValue<uint64_t>("geometry_descriptor/raw_device_capacity");
-    if (!raw_device_capacity.ok()) {
+    if (!raw_device_capacity.has_value()) {
         return -1;
     }
 
@@ -128,7 +128,7 @@ int32_t GetWriteBoosterBufferAvailablePercent() {
      * Others : Reserved
      */
     auto out = readHexValue<uint8_t>("attributes/wb_avail_buf");
-    if (!out.ok()) {
+    if (!out.has_value()) {
         return -1;
     }
 
@@ -193,7 +193,7 @@ int32_t GetWriteBoosterLifeTimeEstimate() {
      * Others: Reserved
      */
     auto out = readHexValue<uint8_t>("attributes/wb_life_time_est");
-    if (!out.ok()) {
+    if (!out.has_value()) {
         return -1;
     }
 
