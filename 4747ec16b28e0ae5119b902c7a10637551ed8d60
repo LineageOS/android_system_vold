@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "2d465068_70bfb44a",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 2
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 19979
+      },
+      "writtenOn": "2026-12-06T16:08:23Z",
+      "side": 1,
+      "message": "you could just tie the timeout directly to the size of the card, have it start at 60 seconds and add 20 seconds after 128GB and continue adding 20 seconds every 128GB",
+      "revId": "4747ec16b28e0ae5119b902c7a10637551ed8d60",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
