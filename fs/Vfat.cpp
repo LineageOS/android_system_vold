@@ -35,6 +35,7 @@
 
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
+#include <android-base/unique_fd.h>
 #include <selinux/selinux.h>
 
 #include <logwrap/logwrap.h>
@@ -57,14 +58,49 @@ bool IsSupported() {
            IsFilesystemSupported("vfat");
 }
 
+// Linux records the mount state of a FAT filesystem in an otherwise unused
+// boot sector byte (see fat_set_state() in fs/fat/inode.c), whereas fsck_msdos
+// only looks at the clean bits in FAT[1], which other OSes use. Read the former
+// so that a filesystem left dirty by Linux is always fully checked.
+static bool IsDirtyOnLinux(const std::string& source) {
+    constexpr off_t kFatSectorsOffset = 0x16;
+    constexpr off_t kFat16StateOffset = 0x25;
+    constexpr off_t kFat32StateOffset = 0x41;
+    constexpr uint8_t kFatStateDirty = 0x01;
+
+    android::base::unique_fd fd(open(source.c_str(), O_RDONLY | O_CLOEXEC));
+    if (fd == -1) {
+        PLOG(WARNING) << "Failed to open " << source;
+        return true;
+    }
+
+    uint8_t bs[512];
+    if (TEMP_FAILURE_RETRY(pread(fd, bs, sizeof(bs), 0)) != sizeof(bs)) {
+        PLOG(WARNING) << "Failed to read boot sector of " << source;
+        return true;
+    }
+
+    // A zero 16-bit sectors-per-FAT count means FAT32.
+    bool fat32 = bs[kFatSectorsOffset] == 0 && bs[kFatSectorsOffset + 1] == 0;
+    return bs[fat32 ? kFat32StateOffset : kFat16StateOffset] & kFatStateDirty;
+}
+
 status_t Check(const std::string& source) {
+    // Large cards can take longer than kUntrustedFsckSleepTime to check, causing
+    // healthy volumes to be reported as damaged. Only force a full check if the
+    // filesystem was not cleanly unmounted by Linux; without -f, fsck_msdos still
+    // runs one if the FAT[1] clean bits say the filesystem is dirty.
+    bool force = IsDirtyOnLinux(source);
+
     int pass = 1;
     int rc = 0;
     do {
         std::vector<std::string> cmd;
         cmd.push_back(kFsckPath);
         cmd.push_back("-p");
-        cmd.push_back("-f");
+        if (force || pass > 1) {
+            cmd.push_back("-f");
+        }
         cmd.push_back("-y");
         cmd.push_back(source);
 
