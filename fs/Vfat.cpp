@@ -86,7 +86,7 @@ static bool IsDirtyOnLinux(const std::string& source) {
 }
 
 status_t Check(const std::string& source) {
-    // Large cards can take longer than kUntrustedFsckSleepTime to check, causing
+    // Large cards can take longer than the fsck timeout to check, causing
     // healthy volumes to be reported as damaged. Only force a full check if the
     // filesystem was not cleanly unmounted by Linux; without -f, fsck_msdos still
     // runs one if the FAT[1] clean bits say the filesystem is dirty.
@@ -105,7 +105,7 @@ status_t Check(const std::string& source) {
         cmd.push_back(source);
 
         // Fat devices are currently always untrusted
-        rc = ForkExecvpTimeout(cmd, kUntrustedFsckSleepTime, sFsckUntrustedContext);
+        rc = ForkExecvpTimeout(cmd, GetUntrustedFsckTimeout(), sFsckUntrustedContext);
         if (rc < 0) {
             LOG(ERROR) << "Filesystem check failed due to fork error";
             errno = EIO;
