@@ -33,6 +33,7 @@
 #include <private/android_filesystem_config.h>
 #include <utils/Timers.h>
 
+#include <algorithm>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/mount.h>
