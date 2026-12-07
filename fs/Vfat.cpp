@@ -33,8 +33,10 @@
 
 #include <linux/kdev_t.h>
 
+#include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/stringprintf.h>
+#include <android-base/unique_fd.h>
 #include <selinux/selinux.h>
 
 #include <logwrap/logwrap.h>
@@ -52,18 +54,47 @@ namespace vfat {
 static const char* kMkfsPath = "/system/bin/newfs_msdos";
 static const char* kFsckPath = "/system/bin/fsck_msdos";
 
+static constexpr off_t kFatSizeOffset = 0x16;
+static constexpr off_t kFat16StateOffset = 0x25;
+static constexpr off_t kFat32StateOffset = 0x41;
+static constexpr uint8_t kFatStateDirty = 0x01;
+
 bool IsSupported() {
     return access(kMkfsPath, X_OK) == 0 && access(kFsckPath, X_OK) == 0 &&
            IsFilesystemSupported("vfat");
 }
 
+// Linux marks the volume dirty in the boot sector, fsck_msdos only checks FAT[1].
+static bool IsDirty(const std::string& source) {
+    android::base::unique_fd fd(TEMP_FAILURE_RETRY(open(source.c_str(), O_RDONLY | O_CLOEXEC)));
+    if (fd < 0) {
+        PLOG(WARNING) << "Unable to open " << source << " to read volume state";
+        return true;
+    }
+
+    uint8_t boot_sector[512];
+    if (!android::base::ReadFullyAtOffset(fd, boot_sector, sizeof(boot_sector), 0)) {
+        PLOG(WARNING) << "Unable to read boot sector from " << source;
+        return true;
+    }
+
+    // FAT32 has no 16-bit FAT size.
+    bool fat32 = boot_sector[kFatSizeOffset] == 0 && boot_sector[kFatSizeOffset + 1] == 0;
+    return boot_sector[fat32 ? kFat32StateOffset : kFat16StateOffset] & kFatStateDirty;
+}
+
 status_t Check(const std::string& source) {
+    bool force = IsDirty(source);
+
     int pass = 1;
     int rc = 0;
     do {
         std::vector<std::string> cmd;
         cmd.push_back(kFsckPath);
         cmd.push_back("-p");
+        if (force || pass > 1) {
+            cmd.push_back("-f");
+        }
         cmd.push_back("-y");
         cmd.push_back(source);
 
