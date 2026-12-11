@@ -60,6 +60,7 @@
 #include "Loop.h"
 #include "NetlinkManager.h"
 #include "Process.h"
+#include "BootDisk.h"
 #include "Utils.h"
 #include "VoldNativeService.h"
 #include "VoldUtil.h"
@@ -274,7 +275,7 @@ void VolumeManager::handleDiskAdded(const std::shared_ptr<android::vold::Disk>& 
         LOG(INFO) << "Found disk at " << disk->getEventPath()
                   << " but delaying scan due to user zero not having started";
         mPendingDisks.push_back(disk);
-    } else {
+    } else if (android::vold::MayScanDisk(disk->getDevice())) {
         disk->create();
         mDisks.push_back(disk);
     }
@@ -551,6 +552,7 @@ void VolumeManager::createPendingDisksIfNeeded() {
         // Now that secure keyguard has been dismissed and user 0 has
         // started, process any pending disks
         for (const auto& disk : mPendingDisks) {
+            if (!android::vold::MayScanDisk(disk->getDevice())) continue;
             disk->create();
             mDisks.push_back(disk);
         }
