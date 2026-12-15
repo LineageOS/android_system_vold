@@ -308,7 +308,7 @@ static bool get_metadata_crypto_options(const FstabEntry* data_rec, CryptoOption
         options->cipher = legacy_aes_256_xts;
         options->use_legacy_options_format = true;
         if (is_metadata_wrapped_key_supported())
-            options.key_type = KeyType::kHwWrappedV0;
+            options->key_type = KeyType::kHwWrappedV0;
         options->set_dun = android::base::GetBoolProperty("ro.crypto.set_dun", false);
         if (!options->set_dun && data_rec->fs_mgr_flags.checkpoint_blk) {
             LOG(ERROR)
