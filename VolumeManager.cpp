@@ -260,6 +260,36 @@ void VolumeManager::handleBlockEvent(NetlinkEvent* evt) {
     }
 }
 
+// Devices that boot from a disk matched by a voldmanaged entry, such as a USB
+// disk, must not offer that disk as external storage.
+static bool IsSystemDisk(const android::vold::Disk& disk) {
+    std::string diskPath;
+    if (!android::base::Realpath(disk.getSysPath(), &diskPath)) return false;
+    for (const char* mountPoint : {"/data", "/metadata"}) {
+        struct stat sb;
+        std::string path;
+        if (stat(mountPoint, &sb) != 0 ||
+            !android::base::Realpath(
+                    StringPrintf("/sys/dev/block/%u:%u", major(sb.st_dev), minor(sb.st_dev)),
+                    &path)) {
+            continue;
+        }
+        // Follow device-mapper devices, such as dm-default-key, down to the partition.
+        std::string blockDev = "/dev/block/" + android::base::Basename(path);
+        while (auto parent =
+                       android::dm::DeviceMapper::Instance().GetParentBlockDeviceByPath(blockDev)) {
+            blockDev = *parent;
+        }
+        if (android::base::Realpath("/sys/class/block/" + android::base::Basename(blockDev),
+                                    &path) &&
+            (path == diskPath || StartsWith(path, diskPath + "/"))) {
+            LOG(INFO) << "Ignoring disk at " << disk.getEventPath() << " holding " << mountPoint;
+            return true;
+        }
+    }
+    return false;
+}
+
 void VolumeManager::handleDiskAdded(const std::shared_ptr<android::vold::Disk>& disk) {
     // For security reasons, if secure keyguard is showing, wait
     // until the user unlocks the device to actually touch it
@@ -274,7 +304,7 @@ void VolumeManager::handleDiskAdded(const std::shared_ptr<android::vold::Disk>& 
         LOG(INFO) << "Found disk at " << disk->getEventPath()
                   << " but delaying scan due to user zero not having started";
         mPendingDisks.push_back(disk);
-    } else {
+    } else if (!IsSystemDisk(*disk)) {
         disk->create();
         mDisks.push_back(disk);
     }
@@ -551,6 +581,7 @@ void VolumeManager::createPendingDisksIfNeeded() {
         // Now that secure keyguard has been dismissed and user 0 has
         // started, process any pending disks
         for (const auto& disk : mPendingDisks) {
+            if (IsSystemDisk(*disk)) continue;
             disk->create();
             mDisks.push_back(disk);
         }
