@@ -217,6 +217,8 @@ int SetQuotaInherit(const std::string& path) {
 
     ret = ioctl(fd, FS_IOC_SETFLAGS, &flags);
     if (ret == -1) {
+        // The kernel has no project IDs, see SetQuotaProjectId().
+        if (errno == EOPNOTSUPP) return 0;
         PLOG(ERROR) << "Failed to set flags for " << path << " to set project id inheritance.";
         return ret;
     }
@@ -235,6 +237,9 @@ int SetQuotaProjectId(const std::string& path, long projectId) {
 
     int ret = ioctl(fd, FS_IOC_FSGETXATTR, &fsx);
     if (ret == -1) {
+        // Kernels before 4.5 have no project IDs. There is no quota to keep then, and the
+        // directories of the apps have to be created nevertheless.
+        if (errno == ENOTTY || errno == EOPNOTSUPP) return 0;
         PLOG(ERROR) << "Failed to get extended attributes for " << path << " to get project id.";
         return ret;
     }
